@@ -1,0 +1,20 @@
+{
+  "actions": {
+    "doubleTap": "call",
+    "capturePress": "listen",
+    "captureDouble": "look",
+    "captureHold": "task",
+    "swipeForward": "event",
+    "swipeBack": "event",
+    "swipeUp": "event",
+    "swipeDown": "event",
+    "nod": "event",
+    "shake": "event"
+  },
+  "listenSeconds": 10,
+  "lookPrompt": "What am I looking at? Tell me what matters about it in two sentences.",
+  "speakReplies": true,
+  "wakeWord": "nora",
+  "transcribeLanguage": "hi",
+  "eventReplies": {}
+}
