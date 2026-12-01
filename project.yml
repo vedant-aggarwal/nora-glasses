@@ -41,6 +41,7 @@ targets:
           Analytics:
             OptOut: true
         UIBackgroundModes: [audio, processing, bluetooth-central, bluetooth-peripheral]
+        BGTaskSchedulerPermittedIdentifiers: [com.norrita.noraglasses.refresh]
         NSBluetoothAlwaysUsageDescription: Nora Glasses connects to your Meta glasses over Bluetooth.
         NSBluetoothPeripheralUsageDescription: Nora Glasses connects to your Meta glasses over Bluetooth.
         NSMicrophoneUsageDescription: Your voice goes to Nora when you talk to her through the glasses.
