@@ -1,0 +1,8 @@
+state/
+*.xcodeproj/
+build/
+DerivedData/
+.DS_Store
+__pycache__/
+App/Info.plist
+App/NoraGlasses.entitlements

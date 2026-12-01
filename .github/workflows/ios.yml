@@ -1,0 +1,121 @@
+# Nora Glasses iPhone app: generates the Xcode project with XcodeGen on a GitHub macOS runner, archives, signs and
+# uploads to TestFlight. Secrets: APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (App Store Connect API key,
+# App Manager role), TESTER_EMAIL. Signing makes a short-lived distribution certificate and App Store profile through
+# the API (ci/scripts/ios_signing.py) and removes both after the run. build_only archives without uploading.
+name: iOS
+on:
+  push:
+    branches: [release]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+    inputs:
+      build_only:
+        description: Archive only, no TestFlight upload
+        type: boolean
+        default: false
+env:
+  BUNDLE_ID: com.norrita.noraglasses
+  APP_NAME: Nora Glasses
+concurrency: {group: ios, cancel-in-progress: true}
+jobs:
+  apple:
+    name: App ID and App Store Connect app
+    runs-on: ubuntu-latest
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      BUILD_ONLY: ${{ inputs.build_only && 'yes' || 'no' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: App Store Connect key
+        run: |
+          mkdir -p ~/keys && echo "${{ secrets.ASC_KEY_P8 }}" > ~/keys/key.p8
+          echo "ASC_KEY_PATH=$HOME/keys/key.p8" >> $GITHUB_ENV
+          python3 -m pip install --quiet pyjwt cryptography
+      - name: Register the App ID, check that the app exists
+        run: python3 ci/scripts/asc.py app
+  ios:
+    name: Build, sign, upload
+    needs: apple
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode 26 (the Meta SDK 1.1 needs Swift 6.3+)
+        run: |
+          ls -d /Applications/Xcode*.app
+          pick=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$pick/Contents/Developer"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - name: App Store Connect key
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "${{ secrets.ASC_KEY_P8 }}" > ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8
+          echo "ASC_KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8" >> $GITHUB_ENV
+      - name: Signing certificate and profile
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 -m pip install --quiet --break-system-packages pyjwt cryptography
+          python3 ci/scripts/ios_signing.py setup
+      - name: Generate the Xcode project (signing settings come from the env)
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: xcodegen generate
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project NoraGlasses.xcodeproj -scheme NoraGlasses
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild -project NoraGlasses.xcodeproj -scheme NoraGlasses -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath $RUNNER_TEMP/NoraGlasses.xcarchive \
+            archive | tee $RUNNER_TEMP/xcodebuild.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          test -d $RUNNER_TEMP/NoraGlasses.xcarchive
+      - name: Show compile errors
+        if: failure()
+        run: grep -E "error:" -B2 -A6 $RUNNER_TEMP/xcodebuild.log | head -200 || true
+      - name: Export and upload to App Store Connect
+        if: ${{ !inputs.build_only }}
+        run: |
+          cat > $RUNNER_TEMP/export.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict><key>${{ env.BUNDLE_ID }}</key><string>$PROFILE_NAME</string></dict>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/NoraGlasses.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out \
+            -authenticationKeyPath $ASC_KEY_PATH \
+            -authenticationKeyID ${{ secrets.ASC_KEY_ID }} -authenticationKeyIssuerID ${{ secrets.ASC_ISSUER_ID }}
+      - name: Remove the run's certificate and profile
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: python3 ci/scripts/ios_signing.py cleanup || true
+  testers:
+    name: TestFlight tester
+    needs: ios
+    if: ${{ !inputs.build_only }}
+    runs-on: ubuntu-latest
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      TESTER_EMAIL: ${{ secrets.TESTER_EMAIL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: App Store Connect key
+        run: |
+          mkdir -p ~/keys && echo "${{ secrets.ASC_KEY_P8 }}" > ~/keys/key.p8
+          echo "ASC_KEY_PATH=$HOME/keys/key.p8" >> $GITHUB_ENV
+          python3 -m pip install --quiet pyjwt cryptography
+      - name: Keep the internal group "Me" with the tester
+        run: python3 ci/scripts/asc.py testers
